@@ -306,21 +306,30 @@
     function checkExistingInstance() {
 
         try {
-            var location = window.location.hash;
-            if (!location) {
-                const mobileTicket = window.location.pathname.match(/^\/mobile\/tickets\/(\d+)/);
-                if (mobileTicket) {
-                    location = `/#ticket/zoom/${mobileTicket[1]}`;
-                } else if (window.location.origin + '/' === window.location.href) {
-                    location = '/#dashboard';
-                } else {
-                    location = false;
-                }
+            var location;
+            var mobileFallback = null;
+            // Check the mobile path first, so a fragment on a mobile URL doesn't hide the ticket id
+            const mobileTicket = window.location.pathname.match(/^\/mobile\/tickets\/(\d+)/);
+            if (mobileTicket) {
+                location = `/#ticket/zoom/${mobileTicket[1]}`;
+            } else if (window.location.hash) {
+                location = window.location.hash;
+            } else if (window.location.origin + '/' === window.location.href) {
+                location = '/#dashboard';
+            } else {
+                location = false;
             }
             if (location) {
                 var channel = new BroadcastChannel('zammad-tab');
 
                 channel.postMessage({type: 'another-tab', content: location});
+
+                if (mobileTicket) {
+                    // No existing tab took the link: open the ticket on the desktop site in this tab
+                    mobileFallback = setTimeout(function() {
+                        window.location.replace(window.location.origin + location);
+                    }, 500);
+                }
 
                 channel.addEventListener('message', function(msg) {
                     const existingTab = gmc.get('existingTab');
@@ -341,6 +350,7 @@
 
                             window.location = window.origin + msg.data.content;
                         } else if (msg.data.type === 'i-got-it') {
+                            clearTimeout(mobileFallback);
                             window.close();
                         }
                     }
