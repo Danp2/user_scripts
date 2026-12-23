@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name     Zammad customizations
 // @match    https://help.vates.tech/*
-// @version  2026-11-19
+// @version  2026-12-23
 // @license      GPL-v3
 // @author       DanP2
 // @require            https://code.jquery.com/jquery-3.6.0.min.js
@@ -306,21 +306,30 @@
     function checkExistingInstance() {
 
         try {
-            var location = window.location.hash;
-            if (!location) {
-                const mobileTicket = window.location.pathname.match(/^\/mobile\/tickets\/(\d+)/);
-                if (mobileTicket) {
-                    location = `/#ticket/zoom/${mobileTicket[1]}`;
-                } else if (window.location.origin + '/' === window.location.href) {
-                    location = '/#dashboard';
-                } else {
-                    location = false;
-                }
+            var location;
+            var mobileFallback = null;
+            // Check the mobile path first, so a fragment on a mobile URL doesn't hide the ticket id
+            const mobileTicket = window.location.pathname.match(/^\/mobile\/tickets\/(\d+)/);
+            if (mobileTicket) {
+                location = `/#ticket/zoom/${mobileTicket[1]}`;
+            } else if (window.location.hash) {
+                location = window.location.hash;
+            } else if (window.location.origin + '/' === window.location.href) {
+                location = '/#dashboard';
+            } else {
+                location = false;
             }
             if (location) {
                 var channel = new BroadcastChannel('zammad-tab');
 
                 channel.postMessage({type: 'another-tab', content: location});
+
+                if (mobileTicket) {
+                    // No existing tab took the link: open the ticket on the desktop site in this tab
+                    mobileFallback = setTimeout(function() {
+                        window.location.replace(window.location.origin + location);
+                    }, 500);
+                }
 
                 channel.addEventListener('message', function(msg) {
                     const existingTab = gmc.get('existingTab');
@@ -341,6 +350,7 @@
 
                             window.location = window.origin + msg.data.content;
                         } else if (msg.data.type === 'i-got-it') {
+                            clearTimeout(mobileFallback);
                             window.close();
                         }
                     }
@@ -456,29 +466,107 @@
         }
     };
 
-    const selectionToBlockquote = () => {
-        var selection = window.getSelection();
-        if (selection.rangeCount > 0) {
-          var range = selection.getRangeAt(0);
-          var newNode = document.createElement('blockquote');
-          newNode.appendChild(range.extractContents());
-          range.insertNode(newNode);
+    // Returns the selected range only when text is actually selected inside the new article editor
+    const getEditorRange = () => {
+        const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+            return null;
         }
-    }
+        const range = selection.getRangeAt(0);
+        const container = range.commonAncestorContainer;
+        const el = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+        return el && el.closest('.articleNewEdit-body') ? range : null;
+    };
+
+    const selectionToBlockquote = () => {
+        const range = getEditorRange();
+        if (!range) {
+            return;
+        }
+        const newNode = document.createElement('blockquote');
+        newNode.appendChild(range.extractContents());
+        range.insertNode(newNode);
+    };
+
+    // Flatten editor HTML (line <div>s, <br>s) into plain text with one '\n' per line.
+    // startInPre: the selection starts inside an existing <pre> in the document.
+    const fragmentToText = (fragment, startInPre = false) => {
+        const blockTags = ['DIV', 'P', 'PRE', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'];
+        const lines = [];
+        let current = '';
+        let lineOpen = false;
+
+        const flush = () => {
+            lines.push(current);
+            current = '';
+            lineOpen = false;
+        };
+
+        const walk = (node, inPre) => {
+            node.childNodes.forEach(child => {
+                if (child.nodeType === Node.TEXT_NODE) {
+                    const text = child.textContent;
+                    if (inPre) {
+                        // inside <pre> raw newlines are real line breaks
+                        text.split('\n').forEach((part, i) => {
+                            if (i > 0) flush();
+                            if (part) {
+                                current += part.replace(/\u00a0/g, ' ');
+                                lineOpen = true;
+                            }
+                        });
+                        return;
+                    }
+                    // skip formatting whitespace between blocks; it shows up as blank lines inside <pre>
+                    if (/^[ \t\r\n\f]*$/.test(text) && text.includes('\n')) {
+                        return;
+                    }
+                    // outside <pre> whitespace runs render as one space; &nbsp; stays as a space each
+                    current += text.replace(/[ \t\r\n\f]+/g, ' ').replace(/\u00a0/g, ' ');
+                    lineOpen = true;
+                } else if (child.nodeName === 'BR') {
+                    flush();
+                } else if (blockTags.includes(child.nodeName)) {
+                    if (lineOpen) flush();
+                    walk(child, inPre || child.nodeName === 'PRE');
+                    if (lineOpen) flush();
+                } else {
+                    walk(child, inPre);
+                }
+            });
+        };
+
+        walk(fragment, startInPre);
+        if (lineOpen) flush();
+
+        // drop blank lines picked up from the edges of the selection
+        while (lines.length && lines[0].trim() === '') lines.shift();
+        while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+
+        return lines.join('\n');
+    };
 
     const selectionToPreCode = () => {
-        var selection = window.getSelection();
-        if (selection.rangeCount > 0) {
-          var range = selection.getRangeAt(0);
-
-          var preNode = document.createElement('pre');
-          var codeNode = document.createElement('code');
-
-          preNode.appendChild(codeNode);
-          codeNode.appendChild(range.extractContents());
-          range.insertNode(preNode);
+        const range = getEditorRange();
+        if (!range) {
+            return;
         }
-    }
+        const container = range.commonAncestorContainer;
+        const el = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+        const text = fragmentToText(range.cloneContents(), !!(el && el.closest('pre')));
+        if (!text.trim()) {
+            // nothing but whitespace selected: leave the editor untouched
+            return;
+        }
+
+        const preNode = document.createElement('pre');
+        const codeNode = document.createElement('code');
+
+        preNode.appendChild(codeNode);
+        codeNode.textContent = text;
+        range.deleteContents();
+        range.insertNode(preNode);
+    };
 
     const customHotkeysFilter = (event) => {
         // hotkey is effective only when filter return true
