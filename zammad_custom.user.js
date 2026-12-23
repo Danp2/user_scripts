@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name     Zammad customizations
 // @match    https://help.vates.tech/*
-// @version  2026-11-19
+// @version  2026-12-23
 // @license      GPL-v3
 // @author       DanP2
 // @require            https://code.jquery.com/jquery-3.6.0.min.js
@@ -488,8 +488,9 @@
         range.insertNode(newNode);
     };
 
-    // Flatten editor HTML (line <div>s, <br>s) into plain text with one '\n' per line
-    const fragmentToText = (fragment) => {
+    // Flatten editor HTML (line <div>s, <br>s) into plain text with one '\n' per line.
+    // startInPre: the selection starts inside an existing <pre> in the document.
+    const fragmentToText = (fragment, startInPre = false) => {
         const blockTags = ['DIV', 'P', 'PRE', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'];
         const lines = [];
         let current = '';
@@ -501,28 +502,41 @@
             lineOpen = false;
         };
 
-        const walk = (node) => {
+        const walk = (node, inPre) => {
             node.childNodes.forEach(child => {
                 if (child.nodeType === Node.TEXT_NODE) {
-                    // skip formatting whitespace between blocks; it shows up as blank lines inside <pre>
-                    if (/^\s*$/.test(child.textContent) && child.textContent.includes('\n')) {
+                    const text = child.textContent;
+                    if (inPre) {
+                        // inside <pre> raw newlines are real line breaks
+                        text.split('\n').forEach((part, i) => {
+                            if (i > 0) flush();
+                            if (part) {
+                                current += part.replace(/\u00a0/g, ' ');
+                                lineOpen = true;
+                            }
+                        });
                         return;
                     }
-                    current += child.textContent.replace(/\u00a0/g, ' ');
+                    // skip formatting whitespace between blocks; it shows up as blank lines inside <pre>
+                    if (/^[ \t\r\n\f]*$/.test(text) && text.includes('\n')) {
+                        return;
+                    }
+                    // outside <pre> whitespace runs render as one space; &nbsp; stays as a space each
+                    current += text.replace(/[ \t\r\n\f]+/g, ' ').replace(/\u00a0/g, ' ');
                     lineOpen = true;
                 } else if (child.nodeName === 'BR') {
                     flush();
                 } else if (blockTags.includes(child.nodeName)) {
                     if (lineOpen) flush();
-                    walk(child);
+                    walk(child, inPre || child.nodeName === 'PRE');
                     if (lineOpen) flush();
                 } else {
-                    walk(child);
+                    walk(child, inPre);
                 }
             });
         };
 
-        walk(fragment);
+        walk(fragment, startInPre);
         if (lineOpen) flush();
 
         // drop blank lines picked up from the edges of the selection
@@ -537,11 +551,20 @@
         if (!range) {
             return;
         }
+        const container = range.commonAncestorContainer;
+        const el = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+        const text = fragmentToText(range.cloneContents(), !!(el && el.closest('pre')));
+        if (!text.trim()) {
+            // nothing but whitespace selected: leave the editor untouched
+            return;
+        }
+
         const preNode = document.createElement('pre');
         const codeNode = document.createElement('code');
 
         preNode.appendChild(codeNode);
-        codeNode.textContent = fragmentToText(range.extractContents());
+        codeNode.textContent = text;
+        range.deleteContents();
         range.insertNode(preNode);
     };
 
