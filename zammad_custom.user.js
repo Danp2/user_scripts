@@ -466,29 +466,84 @@
         }
     };
 
-    const selectionToBlockquote = () => {
-        var selection = window.getSelection();
-        if (selection.rangeCount > 0) {
-          var range = selection.getRangeAt(0);
-          var newNode = document.createElement('blockquote');
-          newNode.appendChild(range.extractContents());
-          range.insertNode(newNode);
+    // Returns the selected range only when text is actually selected inside the new article editor
+    const getEditorRange = () => {
+        const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+            return null;
         }
-    }
+        const range = selection.getRangeAt(0);
+        const container = range.commonAncestorContainer;
+        const el = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+        return el && el.closest('.articleNewEdit-body') ? range : null;
+    };
+
+    const selectionToBlockquote = () => {
+        const range = getEditorRange();
+        if (!range) {
+            return;
+        }
+        const newNode = document.createElement('blockquote');
+        newNode.appendChild(range.extractContents());
+        range.insertNode(newNode);
+    };
+
+    // Flatten editor HTML (line <div>s, <br>s) into plain text with one '\n' per line
+    const fragmentToText = (fragment) => {
+        const blockTags = ['DIV', 'P', 'PRE', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'];
+        const lines = [];
+        let current = '';
+        let lineOpen = false;
+
+        const flush = () => {
+            lines.push(current);
+            current = '';
+            lineOpen = false;
+        };
+
+        const walk = (node) => {
+            node.childNodes.forEach(child => {
+                if (child.nodeType === Node.TEXT_NODE) {
+                    // skip formatting whitespace between blocks; it shows up as blank lines inside <pre>
+                    if (/^\s*$/.test(child.textContent) && child.textContent.includes('\n')) {
+                        return;
+                    }
+                    current += child.textContent.replace(/\u00a0/g, ' ');
+                    lineOpen = true;
+                } else if (child.nodeName === 'BR') {
+                    flush();
+                } else if (blockTags.includes(child.nodeName)) {
+                    if (lineOpen) flush();
+                    walk(child);
+                    if (lineOpen) flush();
+                } else {
+                    walk(child);
+                }
+            });
+        };
+
+        walk(fragment);
+        if (lineOpen) flush();
+
+        // drop blank lines picked up from the edges of the selection
+        while (lines.length && lines[0].trim() === '') lines.shift();
+        while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+
+        return lines.join('\n');
+    };
 
     const selectionToPreCode = () => {
-        var selection = window.getSelection();
-        if (selection.rangeCount > 0) {
-          var range = selection.getRangeAt(0);
-
-          var preNode = document.createElement('pre');
-          var codeNode = document.createElement('code');
-
-          preNode.appendChild(codeNode);
-          codeNode.appendChild(range.extractContents());
-          range.insertNode(preNode);
+        const range = getEditorRange();
+        if (!range) {
+            return;
         }
-    }
+        const preNode = document.createElement('pre');
+        const codeNode = document.createElement('code');
+
+        preNode.appendChild(codeNode);
+        codeNode.textContent = fragmentToText(range.extractContents());
+        range.insertNode(preNode);
+    };
 
     const customHotkeysFilter = (event) => {
         // hotkey is effective only when filter return true
